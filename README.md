@@ -41,6 +41,25 @@ stage('Start') {
 }
 ```
 
+#### Include failed stage logs in the Teams card
+
+In a Declarative Pipeline, pass `failureLogLines` in the final `post` block.
+
+```groovy
+post {
+  always {
+    script {
+      new TeamsNotifier().notifyResult(failureLogLines: 30)
+    }
+  }
+}
+```
+
+On a failed build, the card includes up to the requested number of console lines per
+failed stage (maximum 100). For a named stage inside `parallel`, it shows the full
+stage path and that stage's own output. The card indicates when logs are unavailable
+or shortened to fit. Use `notifyResult()` to disable log collection.
+
 #### Stage to send notification to Squadcast of build result:
 
 ```

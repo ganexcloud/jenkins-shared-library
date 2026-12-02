@@ -33,6 +33,10 @@ boolean shouldNotNotifySuccess(statusMessage) {
 }
 
 void notifyResult() {
+  notifyResult([:])
+}
+
+void notifyResult(Map options) {
   JenkinsHelper helper = new JenkinsHelper()
   JenkinsStatus status = new JenkinsStatus()
   MSTeamsFormatter formatter = new MSTeamsFormatter()
@@ -55,7 +59,24 @@ void notifyResult() {
   }
 
   def message = formatter.formatMessage "${statusMessage} after ${duration}", changes, testSummary
+  int logLines = failureLogLineCount(options?.failureLogLines)
+  if (result == 'FAILURE' && logLines > 0) {
+    try {
+      def sections = new StageFailureLogs().collect(currentBuild, logLines)
+      message = formatter.formatFailureLogs("${statusMessage} after ${duration}", changes, testSummary, sections) ?: message
+    } catch (Exception | LinkageError ignored) {
+      echo 'Teams notification could not collect stage failure logs'
+    }
+  }
   sender.sendWebhook(this, message)
+}
+
+private int failureLogLineCount(def value) {
+  if (!(value instanceof Integer || value instanceof Long || value instanceof BigInteger ||
+        value instanceof Short || value instanceof Byte) || value <= 0) {
+    return 0
+  }
+  return value > 100 ? 100 : value.intValue()
 }
 
 void notifyResultFull() {
