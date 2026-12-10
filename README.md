@@ -55,10 +55,27 @@ post {
 }
 ```
 
-On a failed build, the card includes up to the requested number of console lines per
-failed stage (maximum 100). For a named stage inside `parallel`, it shows the full
-stage path and that stage's own output. The card indicates when logs are unavailable
-or shortened to fit. Use `notifyResult()` to disable log collection.
+On a failed build, the card shows up to the requested number of lines per failed
+stage (maximum 100), prioritizing output from the failed step. It can show up to
+four stages. Collection is limited to 12 step logs, 64 KiB per step, 256 KiB per
+build and a cooperative two-second deadline. Each output line is limited to
+2 KiB and the enriched card to 24 KiB, including its existing content. For
+unavailable or ambiguous logs, use the build link on the card. Use
+`notifyResult()` to disable collection.
+
+This option uses the trusted Pipeline library's access to the current build.
+For log collection it requires the built-in file log storage and Pipeline API
+(`workflow-api`) 1398.v67030756d3fb_ or newer. An unsupported controller still
+sends the basic notification. No additional plugin is required for the basic card.
+
+Common credential patterns are masked before delivery. This filter cannot
+identify every secret or other sensitive value in arbitrary output. Enable the
+option only for jobs whose output may be shared with the Teams channel's
+audience. The build link continues to require Jenkins access.
+
+Run the isolated regression checks with
+`groovy test/teams-failure-logs.groovy .`. The checks use synthetic values and do
+not contact Jenkins or Teams.
 
 #### Stage to send notification to Squadcast of build result:
 
