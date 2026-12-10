@@ -36,9 +36,30 @@ String formatMessage(String title, List<Map> resultItems, String testSummary = '
 
 String formatFailureLogs(String title, List<Map> resultItems, String testSummary,
                          List<Map> sections, boolean omitted, String basePayload) {
-  List<Map> items = failureLogItems(sections, omitted,
-    MAX_FAILURE_CARD_BYTES - basePayload.getBytes(StandardCharsets.UTF_8).length)
-  return items ? formatMessage(title, resultItems + items, testSummary) : basePayload
+  def optional = new ArrayList<>(resultItems ?: [])
+  String summary = testSummary
+  String payload
+  while (true) {
+    String base = formatMessage(title, optional, summary)
+    List<Map> items = failureLogItems(sections, omitted,
+      MAX_FAILURE_CARD_BYTES - base.getBytes(StandardCharsets.UTF_8).length)
+    payload = items ? formatMessage(title, optional + items, summary) : base
+    if (items && payload.getBytes(StandardCharsets.UTF_8).length <= MAX_FAILURE_CARD_BYTES) {
+      return payload
+    }
+    if (optional) {
+      optional.remove(optional.size() - 1)
+    } else if (summary) {
+      summary = null
+    } else {
+      break
+    }
+  }
+  payload = formatMessage(title, [[type: 'TextBlock', text: 'Stage log unavailable.', wrap: true]], null)
+  if (payload.getBytes(StandardCharsets.UTF_8).length > MAX_FAILURE_CARD_BYTES) {
+    throw new IllegalStateException('Minimal Teams card exceeds size limit')
+  }
+  return payload
 }
 
 @NonCPS

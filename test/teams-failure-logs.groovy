@@ -19,6 +19,8 @@ assert !result.lines.join('\n').contains('user:fake')
 assert !result.lines.join('\n').contains('xyz')
 assert !result.lines.join('\n').contains('[Pipeline]')
 assert sanitizer.lines('fragment\ncomplete line\n', true).lines == ['complete line']
+assert !sanitizer.lines('fragment\nshortPEMbody\n-----END PRIVATE KEY-----\nsafe\n', true).lines.join('\n').contains('shortPEMbody')
+assert !sanitizer.lines('password:\nsynthetic-secret-value\nsafe\n', false).lines.join('\n').contains('synthetic-secret-value')
 assert sanitizer.lines('Bearer fake\npassword="fake value"\n{"client_secret":"fake"}\n+ TOKEN=fake\n', false).lines.every { !it.contains('fake') }
 def formatter = loader.loadClass('org.ganex.jenkins.msteams.MSTeamsFormatter').newInstance()
 def fallback = formatter.formatMessage('Failure', [], null)
@@ -27,6 +29,10 @@ def complex = ['same'] * 95 + ['real failure']
 def sections = (1..6).collect { [path: 'stage ['+it+']', truncated: false, lines: (['[' * 2048] * 60) + complex] }
 def formatted = formatter.formatFailureLogs('Failure', [], null, sections, true, fallback)
 assert formatted.getBytes(StandardCharsets.UTF_8).length <= 24 * 1024
+def oversized = formatter.formatMessage('Failure', [[type: 'TextBlock', text: 'x' * 40000]], null)
+def reduced = formatter.formatFailureLogs('Failure', [[type: 'TextBlock', text: 'x' * 40000]], null, [], false, oversized)
+assert reduced.getBytes(StandardCharsets.UTF_8).length <= 24 * 1024
+assert reduced.contains('Stage log unavailable.')
 assert formatted.contains('real failure') && formatted.contains('Some stage logs were omitted.')
 assert new JsonSlurper().parseText(formatted).attachments.size() == 1
 assert sections[0].lines.size() == 156

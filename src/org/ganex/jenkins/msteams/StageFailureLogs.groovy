@@ -84,7 +84,7 @@ class StageFailureLogs {
       }
     }
     warnings.each { id, warning ->
-      if (!failures.containsKey(id) || failures[id].error == null) {
+      if (failures.containsKey(id) && failures[id].error == null) {
         failures[id] = warning
       }
     }
@@ -100,7 +100,7 @@ class StageFailureLogs {
       }
       def stage = failure.stage
       def path = stagePath(stage).reverse().collect { it.displayName }.join(' → ')
-      def origin = failure.warning
+      def origin = null
       boolean propagated = false
       boolean truncated = false
       if (failure.error != null) {
@@ -124,18 +124,8 @@ class StageFailureLogs {
           continue
         }
       } else if (failure.warning != null) {
-        // catchError records the warning on its start node. Look for a failure in its body.
-        for (def candidate : errors.reverse()) {
-          if (expired(deadline)) {
-            truncated = true
-            break
-          }
-          if (sameStage(candidate.node, stage) &&
-              candidate.node.iterateEnclosingBlocks().any { it.id == failure.warning.id }) {
-            origin = candidate.node
-            break
-          }
-        }
+        // A warning alone does not prove which exception determined the build result.
+        origin = null
       }
 
       def lines = []
@@ -150,11 +140,15 @@ class StageFailureLogs {
           reads++
           try {
             def log = action.logText
+            if (log == null || log.class != hudson.console.AnnotatedLargeText) {
+              break
+            }
             long size = log.length()
             remainingBytes -= (int) Math.min((long) allowance, size)
             long offset = Math.max(0L, size - allowance)
             def output = new Window(allowance, deadline)
             log.writeLogTo(offset, output)
+            expired(deadline)
             def cleaned = FailureLogText.lines(output.toString(StandardCharsets.UTF_8.name()), offset > 0)
             truncated |= offset > 0 || cleaned.truncated
             lines.addAll(0, cleaned.lines)
@@ -172,13 +166,8 @@ class StageFailureLogs {
             break
           }
         }
-        // Never traverse a fan-in or cross from a parallel branch to its siblings.
-        if (node.id == stage.id || node.parents.size() != 1 ||
-            node.getPersistentAction(ThreadNameAction) != null ||
-            (node instanceof BlockEndNode && node.startNode.id == stage.id)) {
-          break
-        }
-        node = node.parents[0]
+        // Only the proven origin is eligible; parents may be unrelated steps.
+        break
       }
       sections << [path: FailureLogText.label(path), lines: lines, truncated: truncated]
     }

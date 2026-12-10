@@ -12,11 +12,28 @@ class FailureLogText {
     if (partialStart) {
       values.remove(0)
     }
+    // A closing marker without an opening marker means the window starts inside a key.
+    if (partialStart) {
+      int begin = values.findIndexOf { it.contains('-----BEGIN ') && it.contains('PRIVATE KEY-----') }
+      int end = values.findIndexOf { it.contains('-----END ') && it.contains('PRIVATE KEY-----') }
+      if (end >= 0 && (begin < 0 || end < begin)) {
+        values = values.drop(end + 1)
+      }
+    }
     List<String> safe = []
     boolean truncated = false
     boolean privateKey = false
+    boolean nextSecret = false
     for (String value : values) {
       value = stripAnsi(value)
+      if (nextSecret) {
+        safe << '[REDACTED]'
+        nextSecret = false
+        continue
+      }
+      if (value ==~ /(?i)\s*["']?(?:proxy[-_]?authorization|authorization|(?:[a-z0-9]+[_-])*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|credential))["']?\s*[:=]\s*/) {
+        nextSecret = true
+      }
       if (value.contains('-----BEGIN ') && value.contains('PRIVATE KEY-----')) {
         privateKey = true
         safe << '[REDACTED]'

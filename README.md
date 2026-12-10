@@ -14,6 +14,10 @@ Pipeline Shared Libraries plugin
 
 Other plugins may be required for specific library calls (i.e. AWS, Docker, Slack)
 
+The Teams notifier also depends on the Jenkins JUnit plugin for its existing
+test summary integration. The webhook sender requires an agent, a workspace,
+`sh`, `curl`, and the `TEAMS_WEBHOOK_URL` environment variable.
+
 ### Example usage:
 
 #### Use library in a pipeline
@@ -66,7 +70,12 @@ unavailable or ambiguous logs, use the build link on the card. Use
 This option uses the trusted Pipeline library's access to the current build.
 For log collection it requires the built-in file log storage and Pipeline API
 (`workflow-api`) 1398.v67030756d3fb_ or newer. An unsupported controller still
-sends the basic notification. No additional plugin is required for the basic card.
+sends the basic notification; the existing JUnit dependency still applies.
+The library must be configured as a trusted global library. A failure before
+Pipeline execution can prevent `post` from running; loss of the agent or
+workspace can prevent delivery even when `post` starts. The sender writes
+`.teams-notification-payload.json` temporarily in the workspace. Do not archive
+this file; it may remain if the agent disappears before cleanup.
 
 Common credential patterns are masked before delivery. This filter cannot
 identify every secret or other sensitive value in arbitrary output. Enable the
