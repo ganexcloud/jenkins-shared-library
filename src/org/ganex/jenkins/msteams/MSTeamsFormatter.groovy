@@ -34,94 +34,46 @@ String formatMessage(String title, List<Map> resultItems, String testSummary = '
   return formatCard(title, new JenkinsStatus().getStatusColor(), items)
 }
 
-String formatFailureLogs(String title, List<Map> resultItems, String testSummary,
-                         List<Map> sections, boolean omitted, String basePayload) {
-  def optional = new ArrayList<>(resultItems ?: [])
-  String summary = testSummary
-  String payload
-  while (true) {
-    String base = formatMessage(title, optional, summary)
-    List<Map> items = failureLogItems(sections, omitted,
-      MAX_FAILURE_CARD_BYTES - base.getBytes(StandardCharsets.UTF_8).length)
-    payload = items ? formatMessage(title, optional + items, summary) : base
-    if (items && payload.getBytes(StandardCharsets.UTF_8).length <= MAX_FAILURE_CARD_BYTES) {
-      return payload
-    }
-    if (optional) {
-      optional.remove(optional.size() - 1)
-    } else if (summary) {
-      summary = null
-    } else {
-      break
-    }
+String formatFailureLogs(String title, List<Map> resultItems, String testSummary, List<Map> sections) {
+  if (!sections) {
+    return null
   }
-  payload = formatMessage(title, [[type: 'TextBlock', text: 'Stage log unavailable.', wrap: true]], null)
-  if (payload.getBytes(StandardCharsets.UTF_8).length > MAX_FAILURE_CARD_BYTES) {
-    throw new IllegalStateException('Minimal Teams card exceeds size limit')
+  String payload = formatMessage(title, resultItems + failureLogItems(sections), testSummary)
+  while (payload.getBytes(StandardCharsets.UTF_8).length > MAX_FAILURE_CARD_BYTES) {
+    if (!trimOldestLine(sections)) {
+      return null
+    }
+    payload = formatMessage(title, resultItems + failureLogItems(sections), testSummary)
   }
   return payload
 }
 
 @NonCPS
-private static List<Map> failureLogItems(List<Map> sections, boolean omitted, int budget) {
-  def unavailable = [type: 'TextBlock', text: 'Stage log unavailable.', wrap: true]
-  def shortened = [type: 'TextBlock', text: 'Stage log truncated.', wrap: true]
-  def more = [type: 'TextBlock', text: 'Some stage logs were omitted.', wrap: true]
-  if (!sections) {
-    return itemBytes(unavailable) <= budget ? [unavailable] : []
+private static boolean trimOldestLine(List<Map> sections) {
+  def section = sections.max { it.lines.size() }
+  if (!section.lines) {
+    return false
   }
-  if (itemBytes(more) > budget) {
-    return itemBytes(unavailable) <= budget ? [unavailable] : []
-  }
-
-  // Each inserted item adds its serialized size and one comma to the existing items array.
-  int remaining = budget - itemBytes(more)
-  List<Map> items = []
-  for (def section : sections) {
-    def heading = [type: 'TextBlock', text: escapeMarkdown(section.path), weight: 'Bolder', wrap: true]
-    def note = section.lines ? shortened : unavailable
-    def block = [type: 'TextBlock', text: '', fontType: 'Monospace', wrap: true]
-    int overhead = itemBytes(heading) + itemBytes(note)
-    if (overhead > remaining) {
-      omitted = true
-      break
-    }
-
-    List<String> selected = []
-    int used = itemBytes(block)
-    for (String line : section.lines.reverse()) {
-      String escaped = escapeMarkdown(line)
-      int cost = JsonOutput.toJson(escaped).getBytes(StandardCharsets.UTF_8).length - 2
-      if (selected) {
-        cost += 2 // JSON escape for the newline separator
-      }
-      if (overhead + used + cost > remaining) {
-        break
-      }
-      selected << escaped
-      used += cost
-    }
-    items << heading
-    remaining -= itemBytes(heading)
-    if (section.truncated || selected.size() < section.lines.size() || !selected) {
-      items << note
-      remaining -= itemBytes(note)
-    }
-    if (selected) {
-      block.text = selected.reverse().join('\n')
-      items << block
-      remaining -= used
-    }
-  }
-  if (omitted || !items) {
-    items << (items ? more : unavailable)
-  }
-  return items
+  section.lines.remove(0)
+  section.truncated = true
+  return true
 }
 
 @NonCPS
-private static int itemBytes(Map item) {
-  return JsonOutput.toJson(item).getBytes(StandardCharsets.UTF_8).length + 1
+private static List<Map> failureLogItems(List<Map> sections) {
+  List<Map> items = []
+  for (def section : sections) {
+    items << [type: 'TextBlock', text: escapeMarkdown(section.path), weight: 'Bolder', wrap: true]
+    if (section.truncated || !section.lines) {
+      def note = section.truncated ? 'Stage log truncated.' : 'Stage log unavailable.'
+      items << [type: 'TextBlock', text: note, wrap: true]
+    }
+    if (section.lines) {
+      items << [type: 'TextBlock', text: section.lines.collect { escapeMarkdown(it) }.join('\n'),
+                fontType: 'Monospace', wrap: true]
+    }
+  }
+  return items
 }
 
 @NonCPS

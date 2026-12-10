@@ -61,33 +61,14 @@ void notifyResult(Map options) {
   def message = formatter.formatMessage "${statusMessage} after ${duration}", changes, testSummary
   int logLines = failureLogLineCount(options?.failureLogLines)
   if (result == 'FAILURE' && logLines > 0) {
-    def logs = [sections: [], omitted: false]
     try {
-      logs = collectFailureLogs(currentBuild, logLines)
-    } catch (java.net.SocketTimeoutException ignored) {
-      echo 'Teams notification could not collect stage failure logs'
-    } catch (InterruptedException | InterruptedIOException | java.nio.channels.ClosedByInterruptException interrupted) {
-      throw interrupted
+      def sections = new StageFailureLogs().collect(currentBuild, logLines)
+      message = formatter.formatFailureLogs("${statusMessage} after ${duration}", changes, testSummary, sections) ?: message
     } catch (Exception | LinkageError ignored) {
       echo 'Teams notification could not collect stage failure logs'
-    }
-    try {
-      message = formatter.formatFailureLogs("${statusMessage} after ${duration}",
-        changes, testSummary, logs.sections, logs.omitted, message)
-    } catch (InterruptedException | InterruptedIOException | java.nio.channels.ClosedByInterruptException interrupted) {
-      throw interrupted
-    } catch (Exception | LinkageError ignored) {
-      echo 'Teams notification could not format stage failure logs'
     }
   }
   sender.sendWebhook(this, message)
-}
-
-@com.cloudbees.groovy.cps.NonCPS
-private Map collectFailureLogs(def build, int maxLines) {
-  // Optional plugin types are resolved only after an opted-in build fails.
-  def collector = getClass().getClassLoader().loadClass('org.ganex.jenkins.msteams.StageFailureLogs')
-  return collector.newInstance().collect(build, maxLines)
 }
 
 private int failureLogLineCount(def value) {
