@@ -100,12 +100,24 @@ class StageFailureLogs {
     List<Map> entries = failed.values().findAll { !parents.contains(it.stage.id) }
       .sort { a, b -> idOf(a.stage) <=> idOf(b.stage) }
 
-    Map budget = [bytes: TOTAL_BYTES, reads: 0]
+    List<Map> shown = entries.take(MAX_SECTIONS)
     List sections = []
-    for (Map entry : entries.take(MAX_SECTIONS)) {
-      def start = origin(entry, errorNodes) ?: entry.end?.parents?.find()
+    int readsLeft = MAX_READS
+    int bytesLeft = TOTAL_BYTES
+    for (int i = 0; i < shown.size(); i++) {
+      Map entry = shown[i]
+      // Each stage gets an equal share of what is left, and always enough for its failed step.
+      int sectionsLeft = shown.size() - i
+      Map budget = [reads: Math.max(1, readsLeft.intdiv(sectionsLeft)),
+                    bytes: Math.max(STEP_TAIL_BYTES, bytesLeft.intdiv(sectionsLeft))]
+      int reads = budget.reads
+      int bytes = budget.bytes
+      // Without a failed step, read back from the end of the stage or of the catchError body.
+      def start = origin(entry, errorNodes) ?: (entry.end ?: entry.warning)?.parents?.find()
       Map collected = start == null ? [lines: [], truncated: false] :
         tail(start, entry.stage, maxLines, budget, deadline)
+      readsLeft -= reads - (int) budget.reads
+      bytesLeft -= bytes - (int) budget.bytes
       sections << [path: stagePath(entry.stage), lines: collected.lines, truncated: collected.truncated]
     }
     return result(sections, Math.max(0, entries.size() - MAX_SECTIONS), null)
@@ -118,7 +130,7 @@ class StageFailureLogs {
     }
     def last = errorNodes.max { idOf(it) }
     def stage = innermostStage(last)
-    Map collected = tail(last, stage, maxLines, [bytes: TOTAL_BYTES, reads: 0], deadline)
+    Map collected = tail(last, stage, maxLines, [bytes: TOTAL_BYTES, reads: MAX_READS], deadline)
     String path = stage == null ? 'Pipeline' : stagePath(stage)
     return result([[path: path, lines: collected.lines, truncated: collected.truncated]], 0, LAST_FAILED_STEP)
   }
@@ -132,6 +144,8 @@ class StageFailureLogs {
     def candidates
     if (entry.error != null) {
       candidates = errorNodes.findAll { innermostStage(it)?.id == entry.stage.id }
+      // The stage end carries the error of the step that failed it. Matching by error identity
+      // keeps a later step with an equal message, such as a failed stage post step, out.
       def same = candidates.findAll { sameError(failure(it), entry.error) }
       if (same) {
         candidates = same
@@ -161,14 +175,14 @@ class StageFailureLogs {
       if (lines.size() >= maxLines) {
         break
       }
-      if (expired(deadline) || visited >= MAX_WALK || budget.reads >= MAX_READS || budget.bytes <= 0) {
+      if (expired(deadline) || visited >= MAX_WALK || budget.reads <= 0 || budget.bytes <= 0) {
         truncated = true
         break
       }
       visited++
       def action = node.getAction(LogAction)
       if (action != null) {
-        budget.reads++
+        budget.reads--
         Map chunk
         try {
           chunk = readTail(action.logText, Math.min(STEP_TAIL_BYTES, (int) budget.bytes))
@@ -251,12 +265,12 @@ class StageFailureLogs {
     if (a == null || b == null) {
       return false
     }
-    if (a.is(b)) {
-      return true
+    // Compares the error identity that workflow-api attaches to each error; it survives restarts.
+    try {
+      return ErrorAction.equals(a, b)
+    } catch (MissingMethodException ignored) {
+      return a.is(b)
     }
-    // After a restart, errors can come back as proxies of the original class.
-    boolean proxy = a.class.simpleName == 'ProxyException' || b.class.simpleName == 'ProxyException'
-    return (proxy || a.class == b.class) && a.message == b.message
   }
 
   @NonCPS
@@ -276,7 +290,7 @@ class StageFailureLogs {
         names.add(0, block.displayName)
       }
     }
-    return names.collect { String.valueOf(it).replaceAll(/[\r\n]+/, ' ') }.join(' → ')
+    return names.collect { String.valueOf(it).replaceAll(/[\r\n]+/, ' ') }.join(' \u2192 ')
   }
 
   // Skipped stages are tagged by Declarative. The tag is read by name to avoid a plugin import.

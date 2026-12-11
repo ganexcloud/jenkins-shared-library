@@ -13,9 +13,15 @@ import java.util.regex.Pattern
 class FailureLogText {
   static final int MAX_LINE_CHARS = 1000
   static final String MASK = '****'
+  // Masking reads at most this many characters of a line, so its cost stays bounded.
+  private static final int MASK_WINDOW = 4 * MAX_LINE_CHARS
 
-  private static final String SECRET_NAMES =
-    '(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)'
+  // Name of a value that holds a credential, as in name=value or "name": "value".
+  // Quantifiers are bounded to keep the matching cost linear on long lines.
+  private static final String SECRET_NAME =
+    '(?:[a-z0-9_.-]{0,64}(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|' +
+    'private[_-]?key|key[_-]?data|credentials?)[a-z0-9_.-]{0,64}|(?:[a-z0-9]{1,32}[_.-])?(?:pass|pw))'
+  private static final String QUOTED_VALUE = '(?:"(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\')'
 
   private static final Pattern ANSI = Pattern.compile(
     '\\u001B\\][^\\u0007\\u001B]*(?:\\u0007|\\u001B\\\\)|\\u001B\\[[0-?]*[ -/]*[@-~]')
@@ -24,20 +30,27 @@ class FailureLogText {
 
   private static final List<List> RULES = [
     // scheme://user:password@host and scheme://token@host
-    [Pattern.compile('(?i)\\b([a-z][a-z0-9+.-]{1,20}://)[^/\\s@]+@'), '$1' + MASK + '@'],
+    [Pattern.compile('(?i)\\b([a-z][a-z0-9+.-]{1,20}://)[^/\\s@]{1,512}@'), '$1' + MASK + '@'],
     // Authorization and Proxy-Authorization headers, quoted or not
     [Pattern.compile('(?i)\\b((?:proxy-)?authorization["\']?\\s*[:=]\\s*)(["\']?)[^"\'\\r\\n]*'), '$1$2' + MASK],
     [Pattern.compile('(?i)\\b(bearer|basic)\\s+[A-Za-z0-9._~+/=-]{16,}'), '$1 ' + MASK],
-    // "name": "value", name='value'
-    [Pattern.compile('(?i)(["\']?)\\b([a-z0-9_.-]*' + SECRET_NAMES + '[a-z0-9_.-]*)\\1(\\s*[:=]\\s*)(["\'])[^"\']*\\4'),
-     '$1$2$1$3$4' + MASK + '$4'],
-    // name=value, name: value
-    [Pattern.compile('(?i)\\b([a-z0-9_.-]*' + SECRET_NAMES + '[a-z0-9_.-]*)(\\s*[:=]\\s*)(?!["\'\\s])[^\\s"\']+'),
-     '$1$2' + MASK],
-    // --password value
+    // "name": "value" and name='value'; the value may contain the other quote character
+    [Pattern.compile('(?i)(["\']?)\\b(' + SECRET_NAME + ')\\1(\\s*[:=]\\s*)"(?:[^"\\\\]|\\\\.)*"'),
+     '$1$2$1$3"' + MASK + '"'],
+    [Pattern.compile('(?i)(["\']?)\\b(' + SECRET_NAME + ')\\1(\\s*[:=]\\s*)\'(?:[^\'\\\\]|\\\\.)*\''),
+     '$1$2$1$3\'' + MASK + '\''],
+    // name=value and name: value, up to the next whitespace
+    [Pattern.compile('(?i)\\b(' + SECRET_NAME + ')(\\s*[:=]\\s*)(?!["\'\\s])\\S+'), '$1$2' + MASK],
+    // --password value, -u user:password, login ... -p value, mysql -pvalue, sshpass -p value
     [Pattern.compile('(?i)(--?(?:password|passwd|token|secret|api-key)\\s+)(?!-)\\S+'), '$1' + MASK],
+    [Pattern.compile('((?:^|\\s)(?:-u|--user)(?:\\s+|=))([^\\s:]{1,256}):\\S+'), '$1$2:' + MASK],
+    [Pattern.compile('(\\b(?i:login)\\b[^\\r\\n]{0,256}?\\s-p(?:\\s+|=))\\S+'), '$1' + MASK],
+    [Pattern.compile('(\\b(?i:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\\b[^\\r\\n]{0,256}?\\s-p)\\S+'),
+     '$1' + MASK],
+    [Pattern.compile('(\\b(?i:sshpass)\\s+-p\\s*)\\S+'), '$1' + MASK],
     // Environment style names such as SERVICE_ROLE_KEY=value
-    [Pattern.compile('\\b([A-Z][A-Z0-9_]*_(?:KEY|KEY_ID|AUTH))(=|:\\s*)(["\']?)[^\\s"\']+'), '$1$2$3' + MASK],
+    [Pattern.compile('\\b([A-Z][A-Z0-9_]{0,64}_(?:KEY|KEY_ID|AUTH))(=|:\\s*)(?:' + QUOTED_VALUE + '|\\S+)'),
+     '$1$2' + MASK],
     // JSON Web Tokens
     [Pattern.compile('\\beyJ[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]*'), MASK],
     // AWS access key IDs
@@ -49,8 +62,10 @@ class FailureLogText {
   ]
 
   // Base64 values of 32 or more characters that mix upper case, lower case and digits.
-  // Hex digests and commit SHAs do not mix cases, so they remain visible.
-  private static final Pattern OPAQUE = Pattern.compile('(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{32,}={0,2}(?![A-Za-z0-9+/=])')
+  // Hex digests and commit SHAs do not mix cases, so they remain visible. A slash ends the
+  // value, so file paths stay readable; a base64 value with slashes is masked piece by piece
+  // only where a piece is 32 characters or longer.
+  private static final Pattern OPAQUE = Pattern.compile('(?<![A-Za-z0-9+=])[A-Za-z0-9+]{32,}={0,2}(?![A-Za-z0-9+=])')
 
   /**
    * Splits a log chunk into cleaned and masked lines.
@@ -89,9 +104,13 @@ class FailureLogText {
       if (!line.trim() || line.startsWith('[Pipeline]')) {
         continue
       }
+      if (line.length() > MASK_WINDOW) {
+        line = cut(line, MASK_WINDOW)
+        shortened = true
+      }
       line = mask(line)
       if (line.length() > MAX_LINE_CHARS) {
-        line = shorten(line)
+        line = cut(line, MAX_LINE_CHARS - 1) + '\u2026'
         shortened = true
       }
       result << line
@@ -128,12 +147,13 @@ class FailureLogText {
     return ''
   }
 
+  // Keeps the first characters of a line without splitting a surrogate pair.
   @NonCPS
-  private static String shorten(String line) {
-    int end = MAX_LINE_CHARS - 1
+  private static String cut(String line, int length) {
+    int end = length
     if (Character.isHighSurrogate(line.charAt(end - 1))) {
       end--
     }
-    return line.substring(0, end) + '…'
+    return line.substring(0, end)
   }
 }

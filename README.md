@@ -56,8 +56,9 @@ post {
 ```
 
 On a failed build, the card includes up to the requested number of console lines per
-failed stage (maximum 100). For a named stage inside `parallel`, it shows the full
-stage path and that stage's own output. Use `notifyResult()` to disable log collection.
+failed stage (maximum 100). The value may also be a numeric string, such as a string
+build parameter. For a named stage inside `parallel`, it shows the full stage path and
+that stage's own output. Use `notifyResult()` to disable log collection.
 
 What the card shows:
 
@@ -80,14 +81,17 @@ Requirements and limits:
   the default Pipeline log storage. Older versions copy the whole step log into
   controller memory on each read, so collection is skipped there and the card shows a
   note. The basic notification works on any version.
-- Collection reads only the end of each step log and stops after 10 step logs,
-  256 KiB or 3 seconds.
+- Collection reads only the end of each step log. Per build it reads about 10 step logs
+  and 256 KiB, shared between the failed stages, and stops after 3 seconds. Each step
+  log read scans the build's log index, so builds with very large logs may show fewer
+  lines.
 
 Sensitive data:
 
 Jenkins masks only the credentials bound with `withCredentials`. Before the lines are
 sent, the library also masks common credential formats: passwords and tokens in
-`name=value` or JSON pairs, `Authorization` headers, credentials in URLs, JWTs, AWS
+`name=value` or JSON pairs, `Authorization` headers, credentials in URLs,
+`-u user:password`, `-p` values of `login`, `mysql` and `sshpass` commands, JWTs, AWS
 access key IDs, private key blocks, GitHub, GitLab, Slack, Google, Stripe and Supabase
 tokens, and long opaque values. This filter cannot recognise every secret a command can
 print. Enable the option only for jobs whose output may be shared with everyone in the

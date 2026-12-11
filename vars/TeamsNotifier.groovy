@@ -91,12 +91,25 @@ private Map collectFailureLogs(def build, int maxLines) {
   }
 }
 
+// Accepts a whole number, also as text (for example a string build parameter). Zero, a
+// negative number or no value disables collection; any other value is reported in the log.
 private int failureLogLineCount(def value) {
-  if (!(value instanceof Integer || value instanceof Long || value instanceof BigInteger ||
-        value instanceof Short || value instanceof Byte) || value <= 0) {
+  if (value == null) {
     return 0
   }
-  return value > 100 ? 100 : value.intValue()
+  def number = value
+  if (value instanceof CharSequence && value.toString().trim() ==~ /-?\d{1,9}/) {
+    number = value.toString().trim().toInteger()
+  }
+  if (!(number instanceof Integer || number instanceof Long || number instanceof BigInteger ||
+        number instanceof Short || number instanceof Byte)) {
+    echo "Teams notification ignored failureLogLines '${value}': use a whole number from 1 to 100"
+    return 0
+  }
+  if (number <= 0) {
+    return 0
+  }
+  return number > 100 ? 100 : number.intValue()
 }
 
 void notifyResultFull() {
