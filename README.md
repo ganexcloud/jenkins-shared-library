@@ -57,8 +57,41 @@ post {
 
 On a failed build, the card includes up to the requested number of console lines per
 failed stage (maximum 100). For a named stage inside `parallel`, it shows the full
-stage path and that stage's own output. The card indicates when logs are unavailable
-or shortened to fit. Use `notifyResult()` to disable log collection.
+stage path and that stage's own output. Use `notifyResult()` to disable log collection.
+
+What the card shows:
+
+- The output of the failed stage up to the step that failed. Output written after the
+  failure, such as the stage `post` section, and output of other `parallel` branches
+  are left out.
+- Stages failed by `catchError(stageResult: 'FAILURE')` are included. If the build
+  failed but no failed stage can be identified, the card says so and shows the last
+  failed step, when there is one.
+- Lines starting with `[Pipeline]`, blank lines and terminal colour codes are removed.
+  Lines longer than 1,000 characters are shortened. The card is limited to 24 KiB and
+  to 4 stages; the card says when logs were shortened, omitted or unavailable.
+- Output that a command writes to a file instead of the console (for example
+  `cmd > /tmp/out.log 2>&1`) is not in the Jenkins log, so it cannot appear in the card.
+
+Requirements and limits:
+
+- The library must be configured as a trusted global library.
+- Log collection needs Pipeline: API (`workflow-api`) 1398.v67030756d3fb_ or newer and
+  the default Pipeline log storage. Older versions copy the whole step log into
+  controller memory on each read, so collection is skipped there and the card shows a
+  note. The basic notification works on any version.
+- Collection reads only the end of each step log and stops after 10 step logs,
+  256 KiB or 3 seconds.
+
+Sensitive data:
+
+Jenkins masks only the credentials bound with `withCredentials`. Before the lines are
+sent, the library also masks common credential formats: passwords and tokens in
+`name=value` or JSON pairs, `Authorization` headers, credentials in URLs, JWTs, AWS
+access key IDs, private key blocks, GitHub, GitLab, Slack, Google, Stripe and Supabase
+tokens, and long opaque values. This filter cannot recognise every secret a command can
+print. Enable the option only for jobs whose output may be shared with everyone in the
+Teams channel.
 
 #### Stage to send notification to Squadcast of build result:
 
