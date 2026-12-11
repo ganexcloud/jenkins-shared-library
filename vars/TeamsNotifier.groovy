@@ -85,7 +85,7 @@ private Map collectFailureLogs(def build, int maxLines) {
     return collector.newInstance().collect(build, maxLines)
   } catch (InterruptedException | InterruptedIOException | java.nio.channels.ClosedByInterruptException interrupted) {
     throw interrupted
-  } catch (Exception | LinkageError failure) {
+  } catch (Exception | LinkageError | StackOverflowError failure) {
     return [sections: [], omitted: 0, note: 'Stage logs not collected: unexpected error.',
             error: failure.getClass().getName()]
   }

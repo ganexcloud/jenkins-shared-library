@@ -64,9 +64,13 @@ class StageFailureLogs {
     }
 
     List errorNodes = []
+    List carriers = []
     Map<String, Map> failed = [:]
     for (def node : nodes) {
       def error = failure(node)
+      if (error != null) {
+        carriers << node
+      }
       if (node instanceof BlockEndNode) {
         if (error != null && isStage(node.startNode)) {
           failed[node.startNode.id] = [stage: node.startNode, end: node, error: error]
@@ -112,8 +116,10 @@ class StageFailureLogs {
                     bytes: Math.max(STEP_TAIL_BYTES, bytesLeft.intdiv(sectionsLeft))]
       int reads = budget.reads
       int bytes = budget.bytes
-      // Without a failed step, read back from the end of the stage or of the catchError body.
-      def start = origin(entry, errorNodes) ?: (entry.end ?: entry.warning)?.parents?.find()
+      // Without a failed step, read back from the end of the stage, or from the warning. A
+      // catchError body end only logs the caught stack trace, so reading starts before it.
+      def start = origin(entry, errorNodes, carriers) ?: entry.end ?:
+        (entry.warning instanceof BlockEndNode ? entry.warning.parents.find() : entry.warning)
       Map collected = start == null ? [lines: [], truncated: false] :
         tail(start, entry.stage, maxLines, budget, deadline)
       readsLeft -= reads - (int) budget.reads
@@ -136,27 +142,27 @@ class StageFailureLogs {
   }
 
   /**
-   * Picks the step that raised the stage failure. Output written after it, such as the
+   * Picks the node where the stage failure was raised. Output written after it, such as the
    * stage post section, is not part of the tail.
    */
   @NonCPS
-  private static def origin(Map entry, List errorNodes) {
-    def candidates
+  private static def origin(Map entry, List errorNodes, List carriers) {
     if (entry.error != null) {
-      candidates = errorNodes.findAll { innermostStage(it)?.id == entry.stage.id }
-      // The stage end carries the error of the step that failed it. Matching by error identity
-      // keeps a later step with an equal message, such as a failed stage post step, out.
-      def same = candidates.findAll { sameError(failure(it), entry.error) }
-      if (same) {
-        candidates = same
+      // The error travels from where it was raised to the stage end, and every block it leaves
+      // records it. The first node with this error is where it was raised: a failed step, or the
+      // end of a wrapper step such as withCredentials that failed itself. Matching by error
+      // identity keeps a later step with an equal message, such as a failed post step, out.
+      def raised = carriers.findAll { node ->
+        node.id != entry.end.id && innermostStage(node)?.id == entry.stage.id &&
+          sameError(failure(node), entry.error)
       }
-    } else {
-      // catchError records the warning on the end node of its body.
-      def scope = entry.warning instanceof BlockEndNode ? entry.warning.startNode : entry.warning
-      String scopeId = scope.id
-      candidates = errorNodes.findAll { node ->
-        node.iterateEnclosingBlocks().any { it.id == scopeId }
-      }
+      return raised ? raised.min { idOf(it) } : null
+    }
+    // catchError records the warning on the end node of its body.
+    def scope = entry.warning instanceof BlockEndNode ? entry.warning.startNode : entry.warning
+    String scopeId = scope.id
+    def candidates = errorNodes.findAll { node ->
+      node.iterateEnclosingBlocks().any { it.id == scopeId }
     }
     return candidates ? candidates.max { idOf(it) } : null
   }

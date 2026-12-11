@@ -20,8 +20,17 @@ class FailureLogText {
   // Quantifiers are bounded to keep the matching cost linear on long lines.
   private static final String SECRET_NAME =
     '(?:[a-z0-9_.-]{0,64}(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|' +
-    'private[_-]?key|key[_-]?data|credentials?)[a-z0-9_.-]{0,64}|(?:[a-z0-9]{1,32}[_.-])?(?:pass|pw))'
-  private static final String QUOTED_VALUE = '(?:"(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\')'
+    'private[_-]?key|account[_-]?key|key[_-]?data|credentials?)[a-z0-9_.-]{0,64}|' +
+    '(?:[a-z0-9]{1,32}[_.-]){0,4}(?:pass|pw))'
+  // Quoted strings with escapes, written without recursion: a long value must not overflow the stack.
+  private static final String DOUBLE_QUOTED = '"[^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+"'
+  private static final String SINGLE_QUOTED = '\'[^\'\\\\]*+(?:\\\\.[^\'\\\\]*+)*+\''
+  private static final String QUOTED_VALUE = '(?:' + DOUBLE_QUOTED + '|' + SINGLE_QUOTED + ')'
+
+  // A secret name on one line and its value on the next, as in Kubernetes env lists.
+  private static final Pattern NAME_LINE = Pattern.compile(
+    '(?i)^\\s*-?\\s*["\']?name["\']?\\s*[:=]\\s*["\']?' + SECRET_NAME + '["\']?\\s*,?\\s*$')
+  private static final Pattern VALUE_LINE = Pattern.compile('(?i)^(\\s*-?\\s*["\']?value["\']?\\s*[:=]\\s*)\\S.*$')
 
   private static final Pattern ANSI = Pattern.compile(
     '\\u001B\\][^\\u0007\\u001B]*(?:\\u0007|\\u001B\\\\)|\\u001B\\[[0-?]*[ -/]*[@-~]')
@@ -35,10 +44,16 @@ class FailureLogText {
     [Pattern.compile('(?i)\\b((?:proxy-)?authorization["\']?\\s*[:=]\\s*)(["\']?)[^"\'\\r\\n]*'), '$1$2' + MASK],
     [Pattern.compile('(?i)\\b(bearer|basic)\\s+[A-Za-z0-9._~+/=-]{16,}'), '$1 ' + MASK],
     // "name": "value" and name='value'; the value may contain the other quote character
-    [Pattern.compile('(?i)(["\']?)\\b(' + SECRET_NAME + ')\\1(\\s*[:=]\\s*)"(?:[^"\\\\]|\\\\.)*"'),
+    [Pattern.compile('(?i)(["\']?)\\b(' + SECRET_NAME + ')\\1(\\s*[:=]\\s*)' + DOUBLE_QUOTED),
      '$1$2$1$3"' + MASK + '"'],
-    [Pattern.compile('(?i)(["\']?)\\b(' + SECRET_NAME + ')\\1(\\s*[:=]\\s*)\'(?:[^\'\\\\]|\\\\.)*\''),
+    [Pattern.compile('(?i)(["\']?)\\b(' + SECRET_NAME + ')\\1(\\s*[:=]\\s*)' + SINGLE_QUOTED),
      '$1$2$1$3\'' + MASK + '\''],
+    // {"name": "DB_PASSWORD", "value": "..."} and Name=DB_PASSWORD,Value=...
+    [Pattern.compile('(?i)(["\']?name["\']?\\s*[:=]\\s*["\']?' + SECRET_NAME +
+                     '["\']?\\s*,\\s*["\']?value["\']?\\s*[:=]\\s*)(?:' + QUOTED_VALUE + '|[^\\s,}\\]]+)'),
+     '$1' + MASK],
+    // aws configure set aws_secret_access_key value
+    [Pattern.compile('(?i)(\\bconfigure\\s+set\\s+' + SECRET_NAME + '\\s+)\\S+'), '$1' + MASK],
     // name=value and name: value, up to the next whitespace
     [Pattern.compile('(?i)\\b(' + SECRET_NAME + ')(\\s*[:=]\\s*)(?!["\'\\s])\\S+'), '$1$2' + MASK],
     // --password value, -u user:password, login ... -p value, mysql -pvalue, sshpass -p value
@@ -48,6 +63,10 @@ class FailureLogText {
     [Pattern.compile('(\\b(?i:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\\b[^\\r\\n]{0,256}?\\s-p)\\S+'),
      '$1' + MASK],
     [Pattern.compile('(\\b(?i:sshpass)\\s+-p\\s*)\\S+'), '$1' + MASK],
+    // keytool -storepass value, openssl -pass value, redis-cli -a value
+    [Pattern.compile('(\\s-(?:store|key|src|dest|new|srcstore|deststore|srckey|destkey)?pass(?:word)?\\s+)\\S+'),
+     '$1' + MASK],
+    [Pattern.compile('(\\b(?i:redis-cli)\\b[^\\r\\n]{0,256}?\\s-a\\s+)\\S+'), '$1' + MASK],
     // Environment style names such as SERVICE_ROLE_KEY=value
     [Pattern.compile('\\b([A-Z][A-Z0-9_]{0,64}_(?:KEY|KEY_ID|AUTH))(=|:\\s*)(?:' + QUOTED_VALUE + '|\\S+)'),
      '$1$2' + MASK],
@@ -58,7 +77,8 @@ class FailureLogText {
     // GitHub, GitLab, Slack, Google, Stripe and Supabase tokens
     [Pattern.compile('\\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,}|' +
                      'xox[abposr]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|[rs]k_(?:live|test)_[A-Za-z0-9]{16,}|' +
-                     'sbp_[a-f0-9]{40}|sb_secret_[A-Za-z0-9_-]{16,})'), MASK]
+                     'sbp_[a-f0-9]{40}|sb_secret_[A-Za-z0-9_-]{16,}|dckr_pat_[A-Za-z0-9_-]{20,}|' +
+                     'sk-(?:proj-)?[A-Za-z0-9_-]{20,}|SG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,})'), MASK]
   ]
 
   // Base64 values of 32 or more characters that mix upper case, lower case and digits.
@@ -90,6 +110,7 @@ class FailureLogText {
     List<String> result = []
     boolean shortened = false
     boolean insideKey = false
+    boolean secretValueNext = false
     for (String value : raw) {
       String line = visibleSegment(ANSI.matcher(value).replaceAll(''))
       if (insideKey) {
@@ -108,7 +129,20 @@ class FailureLogText {
         line = cut(line, MASK_WINDOW)
         shortened = true
       }
-      line = mask(line)
+      boolean secretValue = secretValueNext
+      secretValueNext = NAME_LINE.matcher(line).find()
+      if (secretValue) {
+        Matcher valueLine = VALUE_LINE.matcher(line)
+        if (valueLine.find()) {
+          line = valueLine.group(1) + MASK
+        }
+      }
+      try {
+        line = mask(line)
+      } catch (StackOverflowError ignored) {
+        // A line the masking rules cannot process is not sent at all.
+        line = MASK
+      }
       if (line.length() > MAX_LINE_CHARS) {
         line = cut(line, MAX_LINE_CHARS - 1) + '\u2026'
         shortened = true

@@ -90,10 +90,12 @@ Sensitive data:
 
 Jenkins masks only the credentials bound with `withCredentials`. Before the lines are
 sent, the library also masks common credential formats: passwords and tokens in
-`name=value` or JSON pairs, `Authorization` headers, credentials in URLs,
-`-u user:password`, `-p` values of `login`, `mysql` and `sshpass` commands, JWTs, AWS
-access key IDs, private key blocks, GitHub, GitLab, Slack, Google, Stripe and Supabase
-tokens, and long opaque values. This filter cannot recognise every secret a command can
+`name=value` or JSON pairs (including names such as `DB_PASS`), `name`/`value` pairs
+such as Kubernetes `env` lists, `Authorization` headers, credentials in URLs,
+`-u user:password`, `-p` values of `login`, `mysql` and `sshpass` commands, `-storepass`,
+`-keypass` and `-pass` values, `redis-cli -a`, `aws configure set`, JWTs, AWS access key
+IDs, private key blocks, GitHub, GitLab, Slack, Google, Stripe, Supabase, Docker Hub,
+OpenAI and SendGrid tokens, and long opaque values. This filter cannot recognise every secret a command can
 print. Enable the option only for jobs whose output may be shared with everyone in the
 Teams channel.
 
