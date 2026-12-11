@@ -61,14 +61,34 @@ void notifyResult(Map options) {
   def message = formatter.formatMessage "${statusMessage} after ${duration}", changes, testSummary
   int logLines = failureLogLineCount(options?.failureLogLines)
   if (result == 'FAILURE' && logLines > 0) {
+    Map logs = collectFailureLogs(currentBuild, logLines)
+    if (logs.error) {
+      echo "Teams notification could not collect stage failure logs (${logs.error})"
+    }
     try {
-      def sections = new StageFailureLogs().collect(currentBuild, logLines)
-      message = formatter.formatFailureLogs("${statusMessage} after ${duration}", changes, testSummary, sections) ?: message
-    } catch (Exception | LinkageError ignored) {
-      echo 'Teams notification could not collect stage failure logs'
+      message = formatter.formatFailureLogs("${statusMessage} after ${duration}", changes, testSummary, logs)
+    } catch (InterruptedException interrupted) {
+      throw interrupted
+    } catch (Exception ignored) {
+      echo 'Teams notification could not format stage failure logs'
     }
   }
   sender.sendWebhook(this, message)
+}
+
+// Loads the collector by name: if it cannot be compiled or run on this controller,
+// the card is still sent, with a note instead of the logs.
+@com.cloudbees.groovy.cps.NonCPS
+private Map collectFailureLogs(def build, int maxLines) {
+  try {
+    def collector = getClass().getClassLoader().loadClass('org.ganex.jenkins.msteams.StageFailureLogs')
+    return collector.newInstance().collect(build, maxLines)
+  } catch (InterruptedException | InterruptedIOException | java.nio.channels.ClosedByInterruptException interrupted) {
+    throw interrupted
+  } catch (Exception | LinkageError failure) {
+    return [sections: [], omitted: 0, note: 'Stage logs not collected: unexpected error.',
+            error: failure.getClass().getName()]
+  }
 }
 
 private int failureLogLineCount(def value) {
